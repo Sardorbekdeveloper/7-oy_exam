@@ -1,0 +1,326 @@
+// ============================================================
+// Education CRM Backend — Prisma Schema
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ------------------------------------------------------------
+// ENUMS
+// ------------------------------------------------------------
+
+enum Role {
+  USER
+  ADMIN
+  SUPERADMIN
+}
+
+enum GroupStudentStatus {
+  ACTIVE
+  LEFT
+}
+
+enum PaymentStatus {
+  PAID
+  CANCELLED
+  REFUNDED
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  LATE
+  EXCUSED
+}
+
+enum AppealStatus {
+  NEW
+  IN_PROGRESS
+  RESOLVED
+  REJECTED
+}
+
+enum NotificationType {
+  SYSTEM
+  PAYMENT
+  ATTENDANCE
+  APPEAL
+  GENERAL
+}
+
+enum OtpType {
+  REGISTRATION
+  PASSWORD_RESET
+  TELEGRAM_LINK
+  LOGIN_VERIFICATION
+}
+
+// ------------------------------------------------------------
+// USER / AUTH
+// ------------------------------------------------------------
+
+model User {
+  id                String    @id @default(uuid())
+  fullName          String
+  email             String    @unique
+  phone             String?   @unique
+  passwordHash      String
+  role              Role      @default(USER)
+  isActive          Boolean   @default(true)
+  refreshTokenHash  String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  deletedAt         DateTime?
+
+  telegramAccount   TelegramAccount?
+  notifications     Notification[]
+  otps              Otp[]
+  markedAttendances Attendance[]     @relation("AttendanceMarkedBy")
+
+  @@index([email])
+  @@map("users")
+}
+
+model TelegramAccount {
+  id          String   @id @default(uuid())
+  userId      String   @unique
+  telegramId  String   @unique
+  username    String?
+  firstName   String?
+  lastName    String?
+  isVerified  Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("telegram_accounts")
+}
+
+model Otp {
+  id           String   @id @default(uuid())
+  userId       String?
+  destination  String   // phone or email or telegramId the OTP was sent to
+  codeHash     String
+  type         OtpType
+  expiresAt    DateTime
+  attempts     Int      @default(0)
+  maxAttempts  Int      @default(5)
+  usedAt       DateTime?
+  createdAt    DateTime @default(now())
+
+  user         User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([destination, type])
+  @@map("otps")
+}
+
+// ------------------------------------------------------------
+// DIRECTIONS
+// ------------------------------------------------------------
+
+model Direction {
+  id          String    @id @default(uuid())
+  name        String    @unique
+  description String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  students    Student[]
+  groups      Group[]
+
+  @@map("directions")
+}
+
+// ------------------------------------------------------------
+// STUDENTS
+// ------------------------------------------------------------
+
+model Student {
+  id           String    @id @default(uuid())
+  fullName     String
+  phone        String
+  directionId  String?
+  parentName   String
+  parentPhone  String
+  photoUrl     String?
+  birthDate    DateTime?
+  gender       String?
+  status       String    @default("ACTIVE")
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  direction    Direction?      @relation(fields: [directionId], references: [id], onDelete: SetNull)
+  groupLinks   GroupStudent[]
+  payments     Payment[]
+  attendances  Attendance[]
+  appeals      Appeal[]
+
+  @@index([fullName])
+  @@index([phone])
+  @@index([directionId])
+  @@map("students")
+}
+
+// ------------------------------------------------------------
+// TEACHERS
+// ------------------------------------------------------------
+
+model Teacher {
+  id         String    @id @default(uuid())
+  fullName   String
+  phone      String    @unique
+  photoUrl   String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  deletedAt  DateTime?
+
+  groups     Group[]
+
+  @@index([fullName])
+  @@map("teachers")
+}
+
+// ------------------------------------------------------------
+// GROUPS
+// ------------------------------------------------------------
+
+model Group {
+  id           String    @id @default(uuid())
+  name         String
+  directionId  String
+  teacherId    String
+  lessonDays   String    // e.g. "DU-CHOR-JUMA"
+  startTime    String    // "14:00"
+  endTime      String    // "16:00"
+  photoUrl     String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  direction    Direction      @relation(fields: [directionId], references: [id])
+  teacher      Teacher        @relation(fields: [teacherId], references: [id])
+  studentLinks GroupStudent[]
+  payments     Payment[]
+  attendances  Attendance[]
+
+  @@index([directionId])
+  @@index([teacherId])
+  @@map("groups")
+}
+
+model GroupStudent {
+  id         String             @id @default(uuid())
+  groupId    String
+  studentId  String
+  joinedAt   DateTime           @default(now())
+  leftAt     DateTime?
+  status     GroupStudentStatus @default(ACTIVE)
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
+
+  group      Group   @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  student    Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  // Only one ACTIVE membership per (group, student) is enforced in service layer;
+  // this composite index still speeds up membership lookups.
+  @@index([groupId, studentId, status])
+  @@map("group_students")
+}
+
+// ------------------------------------------------------------
+// PAYMENTS
+// ------------------------------------------------------------
+
+model Payment {
+  id          String        @id @default(uuid())
+  studentId   String
+  groupId     String?
+  teacherId   String?
+  amount      Decimal       @db.Decimal(12, 2)
+  paymentDate DateTime      @default(now())
+  status      PaymentStatus @default(PAID)
+  description String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  student     Student  @relation(fields: [studentId], references: [id])
+  group       Group?   @relation(fields: [groupId], references: [id])
+
+  @@index([studentId])
+  @@index([groupId])
+  @@index([paymentDate])
+  @@map("payments")
+}
+
+// ------------------------------------------------------------
+// ATTENDANCE
+// ------------------------------------------------------------
+
+model Attendance {
+  id         String            @id @default(uuid())
+  groupId    String
+  studentId  String
+  date       DateTime          @db.Date
+  status     AttendanceStatus
+  markedById String?
+  createdAt  DateTime          @default(now())
+  updatedAt  DateTime          @updatedAt
+
+  group      Group   @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  student    Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  markedBy   User?   @relation("AttendanceMarkedBy", fields: [markedById], references: [id], onDelete: SetNull)
+
+  @@unique([groupId, studentId, date])
+  @@index([groupId, date])
+  @@index([studentId])
+  @@map("attendance")
+}
+
+// ------------------------------------------------------------
+// APPEALS
+// ------------------------------------------------------------
+
+model Appeal {
+  id         String       @id @default(uuid())
+  studentId  String?
+  fullName   String
+  phone      String
+  message    String
+  status     AppealStatus @default(NEW)
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+
+  student    Student? @relation(fields: [studentId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([status])
+  @@map("appeals")
+}
+
+// ------------------------------------------------------------
+// NOTIFICATIONS
+// ------------------------------------------------------------
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String
+  title     String
+  message   String
+  type      NotificationType @default(GENERAL)
+  isRead    Boolean          @default(false)
+  createdAt DateTime         @default(now())
+
+  user      User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead])
+  @@map("notifications")
+}
